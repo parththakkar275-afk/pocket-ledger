@@ -6,7 +6,7 @@ Pocket Ledger is a Progressive Web App (PWA): a web app you add to your Home Scr
 
 | | **A. claude.ai link** (ready now) | **B. Installed PWA** (your own hosting) |
 |---|---|---|
-| Open from | https://claude.ai/artifact/8Boa9U5LRnKm2XiN6r2uWk | your own https:// address |
+| Open from | https://claude.ai/artifact/8Boa9U5LRnKm2XiN6r2uWk | https://parththakkar275-afk.github.io/pocket-ledger/ |
 | Where data is stored | Private storage for this artifact on claude.ai, tied to your signed-in account. The platform keeps it separate from anyone else who opens the page, including the owner. It is not end-to-end encrypted. | Only on the phone, in Safari's on-device database (IndexedDB). Nothing is sent anywhere. |
 | Sync | Yes, to any device where you are signed in | None. Move data by backup and restore. |
 | Offline | No. It needs a connection. | Yes. Fully usable offline once installed. |
@@ -20,6 +20,9 @@ The app shows which mode it is in at the top right: "Saved to your account" or "
 2. Optional: in Safari, tap **Share**, then **Add to Home Screen**. This adds a shortcut to the page. It is not a standalone offline app.
 
 ### Setup B: install as a standalone offline app
+Live at **https://parththakkar275-afk.github.io/pocket-ledger/** (GitHub Pages, from the `main` branch of this repository). To publish an update: bump `CACHE` in `sw.js`, then commit and push. The installed app picks up the new version the next time it is opened.
+
+To host it somewhere else instead:
 The folder must be served over **https** (a requirement for PWAs). Any free static host works. For example:
 - **GitHub Pages:** create a repository, upload the contents of this folder, then go to Settings → Pages → Deploy from branch.
 - **Netlify** or **Cloudflare Pages:** drag the folder onto their deploy page. A free account keeps the site permanently.
