@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pocket Ledger</title>
+<meta name="claude:search" content="A personal expense and income tracker built for phones. Add transactions in a few taps, set monthly budgets per category, track cash, bank and card balances, and see spending by category and over time. Includes CSV export and JSON backup and restore. Similar to a pocket money manager or budgeting app.">
+<meta name="description" content="Personal expense tracker: transactions, budgets, accounts and reports.">
+<meta name="theme-color" content="#00463c">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ledger">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <h1 id="title">Pocket Ledger</h1>
+    <span id="mode" class="mode" hidden></span>
+  </header>
+  <div id="banner" role="status" aria-live="polite" hidden></div>
+  <main id="view" tabindex="-1">
+    <div class="loading" id="boot">
+      <div class="spin" aria-hidden="true"></div>
+      <p id="bootMsg">Opening your ledger…</p>
+    </div>
+  </main>
+  <nav id="tabs" aria-label="Main">
+    <a href="#home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
+    <a href="#activity" data-tab="activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Activity</span></a>
+    <button type="button" id="addBtn" aria-label="Add transaction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <a href="#reports" data-tab="reports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg><span>Reports</span></a>
+    <a href="#more" data-tab="more"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>More</span></a>
+  </nav>
+</div>
+<div id="sheetWrap" hidden>
+  <div id="scrim"></div>
+  <section id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></section>
+</div>
+<div id="dialogWrap" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlgTitle" aria-describedby="dlgBody">
+    <h2 id="dlgTitle"></h2>
+    <div id="dlgBody"></div>
+    <div class="dlg-actions" id="dlgActions"></div>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p style="padding:24px">Pocket Ledger needs JavaScript turned on.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>
