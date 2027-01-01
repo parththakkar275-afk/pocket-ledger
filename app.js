@@ -2,11 +2,12 @@
 (() => {
 'use strict';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const SCHEMA = 1;
 const COLS = ['tx', 'cat', 'acct', 'budget', 'rec', 'meta'];
 const S = Object.fromEntries(COLS.map(c => [c, new Map()]));
-const ENV = { artifact: typeof window.claude?.use === 'function', downloads: null };
+const ENV = { artifact: typeof window.claude?.use === 'function', downloads: null, db: null, user: null, uid: null, space: 'me', readOnly: false };
+const SPACES = { me: { label: 'Personal', icon: '👤' }, home: { label: 'Household', icon: '🏠' } };
 let store = null, ready = false;
 
 /* ---------- utils ---------- */
@@ -185,13 +186,16 @@ const DeviceStore = {
 
 /* ---------- storage: private per-user documents when opened as a claude.ai artifact ---------- */
 const CloudStore = {
-  mode: 'cloud', db: null, base: '',
-  init(db, uid, onRemote) {
-    this.db = db; this.base = `data/users/${uid}/col`;
+  mode: 'cloud', db: null, base: '', unsubs: [], gen: 0,
+  close() { for (const u of this.unsubs) { try { u(); } catch { /* ignore */ } } this.unsubs = []; this.gen++; },
+  init(db, base, onRemote) {
+    this.close(); const gen = this.gen;
+    this.db = db; this.base = base;
     return new Promise((res, rej) => {
       const done = new Set(); let settled = false;
       for (const c of COLS) {
-        db.collection(`${this.base}/${c}`).onSnapshot(snap => {
+        const u = db.collection(`${this.base}/${c}`).onSnapshot(snap => {
+          if (gen !== this.gen) return;
           let changed = false;
           for (const ch of snap.docChanges()) {
             const id = ch.doc.id;
@@ -201,9 +205,11 @@ const CloudStore = {
           if (!snap.metadata.fromCache) { done.add(c); if (!settled && done.size === COLS.length) { settled = true; res(); } }
           if (settled && changed) onRemote();
         }, err => {
+          if (gen !== this.gen) return;
           if (!settled) { settled = true; rej(err); }
           else banner('Lost the connection to your saved data. Reload the page to reconnect.', true);
         });
+        this.unsubs.push(u);
       }
     });
   },
@@ -237,7 +243,8 @@ function errMsg(e) {
   const c = e?.code || e?.name;
   if (c === 'quota_exceeded' || c === 'QuotaExceededError') return 'Storage is full. Export a backup, then remove old data or sample data.';
   if (c === 'revoked' || c === 'not_granted') return 'Lost access to your saved data. Reload the page and try again.';
-  if (c === 'invalid_argument') return 'This change could not be saved (it was rejected as invalid).';
+  if (c === 'invalid_argument') return ENV.space === 'home' ? 'You don’t have permission to change the household ledger. Ask the owner to share Pocket Ledger with you as an Editor.' : 'This change could not be saved (it was rejected as invalid).';
+  if (c === 'read_only') return 'You can view this household ledger but not change it. Ask the owner to share Pocket Ledger with you as an Editor.';
   if (store?.mode === 'cloud') return 'Couldn’t save. Check your connection and try again.';
   return 'Couldn’t save: ' + (e?.message || 'unknown error');
 }
@@ -245,13 +252,16 @@ function errMsg(e) {
 /* ---------- commit with optimistic update + undo ---------- */
 function apply(ops) { for (const o of ops) { if (o.put) S[o.col].set(o.put.id, o.put); else S[o.col].delete(o.del); } }
 async function commit(ops, opts = {}) {
+  if (ENV.readOnly) { const e = { code: 'read_only' }; toast(errMsg(e), { error: true }); throw e; }
   ops = ops.map(o => o.put ? { col: o.col, put: plain(o.put) } : o);
   const prev = ops.map(o => { const id = o.put ? o.put.id : o.del; return { col: o.col, id, old: S[o.col].get(id) }; });
   apply(ops); scheduleRender();
   try { await store.write(ops, opts.progress); }
   catch (e) {
     for (let k = prev.length - 1; k >= 0; k--) { const p = prev[k]; if (p.old) S[p.col].set(p.id, p.old); else S[p.col].delete(p.id); }
-    scheduleRender(); toast(errMsg(e), { error: true }); throw e;
+    scheduleRender(); toast(errMsg(e), { error: true });
+    if (e?.code === 'invalid_argument' && ENV.space === 'home') { ENV.readOnly = true; banner('View only: you can see the household ledger but not change it. Ask the owner for Editor access.', true); }
+    throw e;
   }
   return () => commit(prev.slice().reverse().map(p => p.old ? { col: p.col, put: p.old } : { col: p.col, del: p.id }));
 }
@@ -293,6 +303,20 @@ function budgetRows(month) {
 }
 const hasSample = () => COLS.some(c => [...S[c].values()].some(o => o.sample));
 
+/* ---------- household members ---------- */
+const names = new Map();
+let namesBusy = false;
+async function resolveNames() {
+  if (!ENV.user || ENV.space !== 'home' || namesBusy) return;
+  const ids = [...new Set([...S.tx.values()].map(t => t.by).filter(Boolean))].filter(id => id !== ENV.uid && !names.has(id));
+  if (!ids.length) return;
+  namesBusy = true;
+  try { const ps = await ENV.user.profiles(ids); for (const id of ids) names.set(id, ps?.[id]?.name || ''); scheduleRender(); }
+  catch { /* names stay generic */ } finally { namesBusy = false; }
+}
+const who = id => !id ? '' : id === ENV.uid ? 'You' : (names.get(id) || 'Other member');
+const members = () => [...new Set([...S.tx.values()].map(t => t.by).filter(Boolean))];
+
 /* ---------- recurring ---------- */
 const FREQ = { daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' };
 function nextDate(r, d) {
@@ -311,7 +335,7 @@ function freqText(r) {
 }
 let recRunning = false;
 async function runRecurring() {
-  if (recRunning || !ready) return 0; recRunning = true;
+  if (recRunning || !ready || ENV.readOnly) return 0; recRunning = true;
   try {
     const t = today(), ops = []; let created = 0;
     for (const r of S.rec.values()) {
@@ -400,7 +424,7 @@ function txRow(t) {
   const c = S.cat.get(t.cat), isT = t.type === 'transfer';
   const icon = isT ? '⇄' : (c?.icon || '❔');
   const title = t.payee || (isT ? `Transfer to ${acctName(t.to)}` : catLabel(t.cat));
-  const sub = isT ? `${acctName(t.acct)} → ${acctName(t.to)}` : [t.payee ? catLabel(t.cat) : null, acctName(t.acct)].filter(Boolean).join(' · ');
+  const sub = (isT ? `${acctName(t.acct)} → ${acctName(t.to)}` : [t.payee ? catLabel(t.cat) : null, acctName(t.acct)].filter(Boolean).join(' · ')) + (ENV.space === 'home' && t.by ? ` · ${who(t.by)}` : '');
   const amt = t.type === 'income' ? money(t.amt, { sign: true }) : t.type === 'expense' ? money(-t.amt) : money(t.amt);
   return `<li><button type="button" class="item" data-act="edit-tx" data-id="${esc(t.id)}"><span class="ico" style="background:${isT ? 'var(--line)' : tint(c?.color)}" aria-hidden="true">${esc(icon)}</span><span class="main"><span class="t">${esc(title)}${t.sample ? '<span class="tag">Sample</span>' : ''}${t.recId ? '<span class="tag rep" title="Recurring">↻</span>' : ''}</span><span class="s">${esc(sub)}${t.note ? ' · ' + esc(t.note) : ''}</span></span><span class="amt num ${t.type === 'income' ? 'inc' : ''}">${amt}</span></button></li>`;
 }
@@ -443,7 +467,7 @@ const VIEWS = {};
 const TOP = ['home', 'activity', 'reports', 'more'];
 
 VIEWS.home = {
-  title: () => 'Pocket Ledger',
+  title: () => ENV.space === 'home' ? 'Household ledger' : 'Pocket Ledger',
   html() {
     const m = ui.month, from = m, to = monthEnd(m), cur = monthStart(today());
     const list = txs().filter(t => inRange(t, from, to));
@@ -493,6 +517,7 @@ function filtered() {
     if (f.type && t.type !== f.type) return false;
     if (f.cat && t.cat !== f.cat && S.cat.get(t.cat)?.parent !== f.cat) return false;
     if (f.acct && t.acct !== f.acct && t.to !== f.acct) return false;
+    if (f.by && t.by !== f.by) return false;
     if (min != null && t.amt < min) return false;
     if (max != null && t.amt > max) return false;
     if (q) {
@@ -502,7 +527,7 @@ function filtered() {
     return true;
   }));
 }
-const extraFilters = () => ['type', 'cat', 'acct', 'min', 'max'].filter(k => ui.f[k]).length;
+const extraFilters = () => ['type', 'cat', 'acct', 'min', 'max', 'by'].filter(k => ui.f[k]).length;
 
 VIEWS.activity = {
   title: () => 'Activity',
@@ -568,6 +593,11 @@ VIEWS.reports = {
     const exp = byCat(list, 'expense'), inc = byCat(list, 'income');
     h += `<section class="block"><div class="h2">Spending by category</div>${exp.length ? catBars(exp, T.exp, R.from, R.to, 'expense') : '<p class="muted">No spending in this period.</p>'}<p class="small muted">Tap a category to see its transactions.</p></section>`;
     if (inc.length) h += `<section class="block"><div class="h2">Income by category</div>${catBars(inc, T.inc, R.from, R.to, 'income')}</section>`;
+    if (ENV.space === 'home') {
+      const bm = new Map(); for (const t of list) if (t.type === 'expense') bm.set(t.by || '', (bm.get(t.by || '') || 0) + t.amt);
+      const rows = [...bm].sort((a, b) => b[1] - a[1]); const mx = rows[0]?.[1] || 1;
+      if (rows.length) h += `<section class="block"><div class="h2">Spending by person</div><ul class="bars">${rows.map(([id, v]) => `<li><button type="button" data-act="drill-by" data-id="${esc(id)}" data-from="${R.from}" data-to="${R.to}"><span class="e" aria-hidden="true">${id === ENV.uid ? '🙂' : id ? '👤' : '⚙️'}</span><span class="nm">${esc(id ? who(id) : 'Added automatically')} <span class="muted small">${Math.round(v / T.exp * 100)}%</span></span><span class="v num">${money(v)}</span><span class="tr"><i style="width:${(v / mx * 100).toFixed(1)}%;background:var(--bar)"></i></span></button></li>`).join('')}</ul><p class="small muted">Recurring items and sample data count as added automatically.</p></section>`;
+    }
     const pm = new Map(); for (const t of list) if (t.type === 'expense' && t.payee) { const k = t.payee.trim().toLowerCase(); const o = pm.get(k) || { n: t.payee.trim(), v: 0, c: 0 }; o.v += t.amt; o.c++; pm.set(k, o); }
     const tp = [...pm.values()].sort((a, b) => b.v - a.v).slice(0, 5);
     if (tp.length) h += `<section class="block"><div class="h2">Top payees</div><ul class="list card" style="padding:0">${tp.map(p => `<li class="item" style="cursor:default"><span class="main"><span class="t">${esc(p.n)}</span><span class="s">${p.c} transaction${p.c > 1 ? 's' : ''}</span></span><span class="amt num">${money(p.v)}</span></li>`).join('')}</ul></section>`;
@@ -604,11 +634,12 @@ function drawTrend() {
 VIEWS.more = {
   title: () => 'More',
   html() {
-    const items = [['budgets', '🎯', 'Budgets', `${S.budget.size} set`], ['accounts', '🏦', 'Accounts', `${accts().length} active`], ['categories', '🏷️', 'Categories', `${[...S.cat.values()].filter(c => !c.archived).length} active`], ['recurring', '↻', 'Recurring', `${S.rec.size} rule${S.rec.size === 1 ? '' : 's'}`], ['data', '💾', 'Backup, restore & export', ''], ['prefs', '⚙️', 'Preferences', `${cfg().currency}`], ['about', 'ℹ️', 'Privacy & help', '']];
+    const items = [['household', '🏠', 'Household sharing', store.mode === 'cloud' ? `Now: ${SPACES[ENV.space].label}` : 'Needs the claude.ai version'], ['budgets', '🎯', 'Budgets', `${S.budget.size} set`], ['accounts', '🏦', 'Accounts', `${accts().length} active`], ['categories', '🏷️', 'Categories', `${[...S.cat.values()].filter(c => !c.archived).length} active`], ['recurring', '↻', 'Recurring', `${S.rec.size} rule${S.rec.size === 1 ? '' : 's'}`], ['data', '💾', 'Backup, restore & export', ''], ['prefs', '⚙️', 'Preferences', `${cfg().currency}`], ['about', 'ℹ️', 'Privacy & help', '']];
     return `<section class="block"><div class="note">${storageNote(true)}</div></section><ul class="list menu">${items.map(([k, i, t, s]) => `<li><a class="item" href="#${k}"><span class="ico" aria-hidden="true">${i}</span><span class="main"><span class="t">${t}</span>${s ? `<span class="s">${esc(s)}</span>` : ''}</span><span class="chev" aria-hidden="true">›</span></a></li>`).join('')}</ul><p class="small muted pad">Pocket Ledger ${VERSION}</p>`;
   },
 };
 function storageNote(short) {
+  if (store.mode === 'cloud' && ENV.space === 'home') return `<p><b>You’re in the shared Household ledger.</b> It is stored in this artifact’s storage on claude.ai, and everyone you have given Contributor or Editor access can see and change it. Viewers and commenters can’t see it. It is not end-to-end encrypted.</p>${short ? '' : '<p>Each person’s Personal ledger stays private, even from the others. It needs a connection. Download a backup now and then.</p>'}`;
   if (store.mode === 'cloud') return `<p><b>Where your data is:</b> in this artifact’s private storage on claude.ai, under your signed-in account. It follows you to any device where you open this page while signed in. It is kept separate from other people who open the page, but it is not end-to-end encrypted.</p>${short ? '' : '<p>It needs a connection to load and save. Make a JSON backup now and then so you hold your own copy.</p>'}`;
   return `<p><b>Where your data is:</b> only on this device, in this browser’s storage. Nothing is sent to a server, and there’s no account or sync.</p>${short ? '' : `<p>If you lose or replace this phone, or delete the app, the data is gone unless you have a backup file. Back up regularly and keep the file in iCloud Drive or Files.</p>${DeviceStore.persisted === true ? '<p>Persistent storage: granted.</p>' : ''}`}`;
 }
@@ -709,6 +740,27 @@ VIEWS.prefs = {
 };
 function currencyName(k) { try { return new Intl.DisplayNames(undefined, { type: 'currency' }).of(k); } catch { return k; } }
 
+VIEWS.household = {
+  title: () => 'Household sharing', back: '#more',
+  html() {
+    if (store.mode !== 'cloud') return `<div class="prose"><div class="note"><p><b>Household sharing works in the claude.ai version of Pocket Ledger.</b> Sharing needs somewhere online that both phones can reach, and this installed app keeps everything only on this phone, with no server.</p></div>
+      <h3>To share with your household</h3><ol><li>Open Pocket Ledger on claude.ai (the link is in the setup guide), signed in.</li><li>Tap the ledger switch at the top right and choose <b>Household</b>.</li><li>Invite the other person as described there.</li></ol>
+      <p>To move existing entries: Download backup here, then Restore it into the Household ledger.</p></div>`;
+    const cur = ENV.space;
+    return `<section class="block"><div class="note">${storageNote(false)}</div></section>
+      <section class="block"><h2>Which ledger</h2>${spaceChoices(cur)}</section>
+      <div class="prose"><h3>Invite your partner</h3><ol>
+        <li>Tap Share below (or use the Share menu for this page on claude.ai).</li>
+        <li>Add their email and choose <b>Editor</b>. Contributor also works for people in your own organization. Someone outside your organization needs Editor, and your organization’s settings must allow inviting outside people.</li>
+        <li>They open the link, sign in to claude.ai, tap the ledger switch at the top right and pick <b>Household</b>.</li></ol>
+        <p><claude-share></claude-share></p>
+        <h3>Good to know</h3><ul><li>Each entry shows who added it, and Reports splits spending by person.</li><li>Budgets, categories, accounts, recurring items and the currency are shared in the household.</li><li>Changes appear on the other phone within seconds while the app is open.</li><li>To start the household with your existing entries: in Personal, Download backup, switch to Household, then Restore it (only while the household is empty, since restoring replaces it).</li></ul></div>`;
+  },
+};
+function spaceChoices(cur) {
+  return Object.entries(SPACES).map(([k, s]) => `<button type="button" class="card" style="width:100%;text-align:left;border:2px solid ${k === cur ? 'var(--accent)' : 'transparent'};cursor:pointer;margin-bottom:8px;color:inherit;display:flex;gap:12px;align-items:center" data-act="space-go" data-v="${k}" aria-pressed="${k === cur}"><span style="font-size:26px" aria-hidden="true">${s.icon}</span><span style="flex:1"><b>${s.label}${k === cur ? ' · open now' : ''}</b><br><span class="small muted">${k === 'me' ? 'Only you can see it.' : 'Shared with the people you invite to Pocket Ledger as Contributor or Editor.'}</span></span></button>`).join('');
+}
+
 VIEWS.about = {
   title: () => 'Privacy & help', back: '#more',
   html() {
@@ -734,12 +786,12 @@ function render() {
   try { if (fid && ae.selectionStart != null) sel = [ae.selectionStart, ae.selectionEnd]; } catch { /* ignore */ }
   trendRO?.disconnect(); trendRO = null;
   const back = V.back;
-  $('#top').innerHTML = `${back ? `<button type="button" class="back" data-go="${back}" aria-label="Back">‹ ${back === '#accounts' ? 'Accounts' : 'More'}</button>` : ''}<h1 id="title"></h1><span class="mode">${store.mode === 'cloud' ? 'Saved to your account' : 'On this device'}</span>`;
+  $('#top').innerHTML = `${back ? `<button type="button" class="back" data-go="${back}" aria-label="Back">‹ ${back === '#accounts' ? 'Accounts' : 'More'}</button>` : ''}<h1 id="title"></h1>${store.mode === 'cloud' ? `<button type="button" class="mode" data-act="space" aria-label="Ledger: ${SPACES[ENV.space].label}. Tap to switch">${SPACES[ENV.space].icon} ${SPACES[ENV.space].label} ▾</button>` : '<span class="mode">On this device</span>'}`;
   $('#title').textContent = V.title();
   document.title = r === 'home' ? 'Pocket Ledger' : `${V.title()} · Pocket Ledger`;
   v.innerHTML = V.html();
   V.after?.(v);
-  const tab = TOP.includes(r) ? r : (r === 'budgets' || r === 'accounts' || r === 'account' || r === 'categories' || r === 'recurring' || r === 'data' || r === 'prefs' || r === 'about') ? 'more' : 'home';
+  const tab = TOP.includes(r) ? r : (r === 'budgets' || r === 'accounts' || r === 'account' || r === 'categories' || r === 'recurring' || r === 'data' || r === 'prefs' || r === 'about' || r === 'household') ? 'more' : 'home';
   $$('#tabs a').forEach(a => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if (fid) { const el = document.getElementById(fid); if (el) { el.focus({ preventScroll: true }); if (sel) try { el.setSelectionRange(...sel); } catch { /* ignore */ } } }
 }
@@ -822,7 +874,7 @@ async function saveTx() {
   try {
     const old = f.id ? S.tx.get(f.id) : null;
     const tx = { ...(old || {}), id: f.id || newId(), type: f.type, amt: p.value, cat: f.type === 'transfer' ? null : f.cat, acct: f.acct, to: f.type === 'transfer' ? f.to : null, date: f.date, payee: f.payee.trim().slice(0, 80), note: f.note.trim().slice(0, 500), created: old?.created || nowIso() };
-    if (old) tx.updated = nowIso();
+    if (old) { tx.updated = nowIso(); if (ENV.uid) tx.ed = ENV.uid; } else if (ENV.uid) tx.by = ENV.uid;
     const ops = [];
     let rule = null;
     if (!old && f.repeat) {
@@ -987,6 +1039,7 @@ function openFilters() {
     body: `<label class="field"><span>Type</span><select id="x-type"><option value="">All types</option><option value="expense"${f.type === 'expense' ? ' selected' : ''}>Expenses</option><option value="income"${f.type === 'income' ? ' selected' : ''}>Income</option><option value="transfer"${f.type === 'transfer' ? ' selected' : ''}>Transfers</option></select></label>
       <label class="field"><span>Category</span><select id="x-cat">${catOptions(f.cat)}</select></label>
       <label class="field"><span>Account</span><select id="x-acct">${acctOptions(f.acct, { any: true, archived: true })}</select></label>
+      ${ENV.space === 'home' ? `<label class="field"><span>Added by</span><select id="x-by"><option value="">Anyone</option>${[...new Set([ENV.uid, ...members()])].filter(Boolean).map(id => `<option value="${esc(id)}"${f.by === id ? ' selected' : ''}>${esc(who(id))}</option>`).join('')}</select></label>` : ''}
       <div class="grid2"><label class="field"><span>Min amount</span><input type="text" id="x-min" inputmode="decimal" value="${esc(f.min)}" placeholder="Any"></label><label class="field"><span>Max amount</span><input type="text" id="x-max" inputmode="decimal" value="${esc(f.max)}" placeholder="Any"></label></div>
       <span class="lbl2">Custom dates</span><div class="grid2"><label class="field"><span>From</span><input type="date" id="x-from" value="${esc(f.from)}"></label><label class="field"><span>To</span><input type="date" id="x-to" value="${esc(f.to)}"></label></div>
       <p class="small muted">Setting dates here switches the range to Custom.</p>${f.err ? `<div class="err" role="alert">${esc(f.err)}</div>` : ''}`,
@@ -995,7 +1048,7 @@ function openFilters() {
 }
 function applyFilters() {
   const f = sheet.st; const v = id => $('#' + id).value.trim();
-  Object.assign(f, { type: v('x-type'), cat: v('x-cat'), acct: v('x-acct'), min: v('x-min'), max: v('x-max'), from: v('x-from'), to: v('x-to'), err: '' });
+  Object.assign(f, { type: v('x-type'), cat: v('x-cat'), acct: v('x-acct'), by: $('#x-by') ? v('x-by') : '', min: v('x-min'), max: v('x-max'), from: v('x-from'), to: v('x-to'), err: '' });
   for (const k of ['min', 'max']) if (f[k] && parseAmount(f[k], { allowZero: true }).error) { f.err = `Check the ${k === 'min' ? 'minimum' : 'maximum'} amount`; return drawSheet(); }
   if (f.from && f.to && f.from > f.to) { f.err = 'The From date is after the To date'; return drawSheet(); }
   if (f.from || f.to) f.period = 'custom'; else if (f.period === 'custom') f.period = 'all';
@@ -1035,7 +1088,7 @@ function backupJson() {
   return JSON.stringify({ app: 'pocket-ledger', schema: SCHEMA, version: VERSION, exportedAt: nowIso(), currency: cfg().currency, counts: Object.fromEntries(COLS.map(c => [c, S[c].size])), data }, null, 1);
 }
 async function doBackup() {
-  const ok = await saveFile(`pocket-ledger-backup_${stamp()}.json`, backupJson(), 'application/json');
+  const ok = await saveFile(`pocket-ledger${ENV.space === 'home' ? '-household' : ''}-backup_${stamp()}.json`, backupJson(), 'application/json');
   if (ok) { try { await setSettings({ lastBackup: nowIso() }); } catch { /* shown */ } toast('Backup ready. Keep the file somewhere safe, such as iCloud Drive.'); }
 }
 function csvCell(v, text) { let s = String(v ?? ''); if (text && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
@@ -1197,6 +1250,9 @@ const A = {
   'dismiss-tip': () => { lsSet('pl-tip', '1'); render(); },
   // sheet actions
   'close-sheet': () => closeSheet(),
+  space: () => openSheet('space', {}, () => ({ title: 'Switch ledger', body: spaceChoices(ENV.space) + '<p class="small muted">Each ledger has its own entries, budgets and settings. <a href="#household">How sharing works</a></p>' })),
+  'space-go': async el => { const v = el.dataset.v; if (sheet) closeSheet(true); if (v === ENV.space) return; await switchSpace(v); },
+  'drill-by': el => { ui.f = { q: '', period: 'custom', from: el.dataset.from, to: el.dataset.to, type: 'expense', cat: '', acct: '', min: '', max: '', by: el.dataset.id }; go('#activity'); },
   'f-type': el => { syncTx(); const f = sheet.st; if (f.type !== el.dataset.v) { f.type = el.dataset.v; if (S.cat.get(f.cat)?.type !== f.type) f.cat = ''; f.errs = {}; } drawSheet(); },
   'f-cat': el => { syncTx(); const f = sheet.st; f.cat = el.dataset.id; f.catTouched = true; f.errs.cat = ''; sheet.dirty = true; drawSheet(); },
   'f-date': el => { syncTx(); sheet.st.date = addDays(today(), +el.dataset.v); drawSheet(); },
@@ -1235,7 +1291,7 @@ const A = {
     try { const undo = await commit([{ col: 'rec', del: r.id }]); closeSheet(true); toast('Recurring rule deleted', { undo }); } catch { /* shown */ }
   },
   'x-apply': applyFilters,
-  'x-reset': () => { sheet.st = { ...sheet.st, type: '', cat: '', acct: '', min: '', max: '', from: '', to: '', period: 'all' }; drawSheet(); },
+  'x-reset': () => { sheet.st = { ...sheet.st, by: '', type: '', cat: '', acct: '', min: '', max: '', from: '', to: '', period: 'all' }; drawSheet(); },
 };
 const busy = new WeakSet();
 document.addEventListener('click', async e => {
@@ -1305,6 +1361,29 @@ async function migrate() {
   if (!S.meta.has('settings')) ops.push({ col: 'meta', put: { ...DEFAULT_SETTINGS, created: nowIso() } });
   if (ops.length) await commit(ops);
 }
+const spaceBase = sp => sp === 'home' ? 'household/v1' : `data/users/${ENV.uid}/col`;
+async function openSpace(sp, savePref = true) {
+  ready = false; ENV.space = sp; ENV.readOnly = false; names.clear(); banner('');
+  for (const c of COLS) S[c].clear();
+  $('#view').innerHTML = `<div class="loading" id="boot"><div class="spin" aria-hidden="true"></div><p id="bootMsg">Loading your ${sp === 'home' ? 'household' : 'personal'} ledger…</p></div>`;
+  if (sp === 'home') { try { if (await ENV.user.can('data.write') === false) ENV.readOnly = true; } catch { /* decided by writes */ } }
+  const t = setTimeout(() => setBoot('Can’t reach your data yet. Check your connection; it will load as soon as it can.'), 10000);
+  try { await CloudStore.init(ENV.db, spaceBase(sp), () => { scheduleRender(); resolveNames(); }); } finally { clearTimeout(t); }
+  ready = true;
+  if (!ENV.readOnly) await migrate().catch(() => { /* shown */ });
+  else banner('View only: you can see the household ledger but not change it. Ask the owner for Editor access.', true);
+  await runRecurring();
+  if (savePref) ENV.db.doc(`data/users/${ENV.uid}/prefs`).set({ space: sp }).catch(() => { /* not critical */ });
+  resolveNames(); render();
+}
+async function switchSpace(sp) {
+  try { await openSpace(sp); scrollTo(0, 0); toast(`Switched to ${SPACES[sp].label}`); }
+  catch (e) {
+    $('#view').innerHTML = `<div class="empty"><b>Couldn’t open that ledger</b><p></p><button type="button" class="btn pri" data-act="space-go" data-v="${sp === 'home' ? 'home' : 'me'}">Try again</button> <button type="button" class="btn" onclick="location.reload()">Reload</button></div>`;
+    $('#view p').textContent = e?.message || (e?.code ? `Storage error: ${e.code}` : 'Unknown error');
+    ENV.space = sp === 'home' ? 'me' : 'home';
+  }
+}
 async function boot() {
   try {
     if (ENV.artifact) {
@@ -1315,10 +1394,11 @@ async function boot() {
       const id = user ? await user.id() : null;
       clearTimeout(slow);
       if (db && id) {
-        store = CloudStore; setBoot('Loading your data…');
-        const t = setTimeout(() => setBoot('Can’t reach your data yet. Check your connection; it will load as soon as it can.'), 10000);
-        await CloudStore.init(db, id, scheduleRender);
-        clearTimeout(t);
+        store = CloudStore; Object.assign(ENV, { db, user, uid: id });
+        let sp = null;
+        try { const snap = await db.doc(`data/users/${id}/prefs`).get(); if (snap.exists) sp = snap.data().space; } catch { /* default below */ }
+        if (!SPACES[sp]) sp = (await user.isOwner().catch(() => true)) ? 'me' : 'home';
+        await openSpace(sp, false);
       } else {
         store = DeviceStore; await DeviceStore.init();
         banner('Sign in to claude.ai to keep your data safely. Until then, entries stay only in this browser and may be lost.', true);
@@ -1328,10 +1408,7 @@ async function boot() {
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1'))
         navigator.serviceWorker.register('sw.js').catch(() => { /* offline support unavailable */ });
     }
-    ready = true;
-    await migrate();
-    await runRecurring();
-    render();
+    if (store === DeviceStore) { ready = true; await migrate(); await runRecurring(); render(); }
     if (pendingDraft) openTx(pendingDraft, false);
   } catch (e) {
     $('#view').innerHTML = `<div class="empty"><b>Couldn’t open your ledger</b><p></p><button type="button" class="btn pri" onclick="location.reload()">Try again</button></div>`;
@@ -1342,5 +1419,5 @@ if (hot?.ready) { try { hot.ready(d => { pendingDraft = d?.draft || null; if (pe
 else boot();
 
 // test hook (no effect on normal use)
-window.__pl = { S, ui, parseAmount, minorToStr, nextDate, money, get store() { return store; }, runRecurring, parseBackup, backupJson };
+window.__pl = { S, ui, ENV, who, parseAmount, minorToStr, nextDate, money, get store() { return store; }, runRecurring, parseBackup, backupJson };
 })();

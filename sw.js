@@ -1,5 +1,5 @@
 /* Pocket Ledger service worker: caches the app shell so it opens offline. Your data is never sent anywhere by this file. */
-const CACHE = 'pocket-ledger-v1.0.0';
+const CACHE = 'pocket-ledger-v1.1.0';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

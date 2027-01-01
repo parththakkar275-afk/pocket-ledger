@@ -256,3 +256,5 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none;
 .prose ul{padding-left:20px}
 @media (max-width:359px){.catgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (min-width:560px){.catgrid{grid-template-columns:repeat(6,minmax(0,1fr))}}
+button.mode{border:0;color:inherit;font:inherit;font-size:13px;font-weight:600;min-height:34px;padding:4px 10px;cursor:pointer}
+claude-share{display:inline-block}

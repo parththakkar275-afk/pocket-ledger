@@ -94,7 +94,7 @@ async function waitReady() { for (let i = 0; i < 60; i++) { const r = await ev(`
   ok('sample data loaded and marked', nSample > 50, `${nSample} sample tx`);
   await ev(`${H} location.hash='#home'; await w(400); window.scrollTo(0,0)`); await shot('05-home-sample');
   await ev(`${H} location.hash='#reports'; await w(600);`);
-  ok('report renders chart bars and category bars', await ev(`${H} return $$('#trend rect.be').length>5 && $$('.bars li').length>3`), await ev(`${H} return $$('#trend rect.be').length+' bars'`));
+  ok('report renders chart bars and category bars', await ev(`${H} await click('[data-act=rp-shift][data-d="-1"]'); await w(300); return $$('#trend rect.be').length>5 && $$('.bars li').length>3`), await ev(`${H} return $$('#trend rect.be').length+' bars'`));
   await ev(`${H} const r=$('#trend [data-i="3"]'); r.dispatchEvent(new MouseEvent('click',{bubbles:true})); await w(200);`);
   ok('tapping a bar shows readout', await ev(`${H} return /in .* out/.test($('#readout').textContent)`), await ev(`${H} return $('#readout').textContent`));
   await shot('06-reports');
@@ -108,7 +108,7 @@ async function waitReady() { for (let i = 0; i < 60; i++) { const r = await ev(`
   ok('category drill-down filters Activity', await ev(`return location.hash==='#activity' && !!__pl.ui.f.cat`));
 
   // totals sanity: sum check against independent calc
-  ok('totals consistent', await ev(`const t=[...__pl.S.tx.values()]; const m='2026-12'; let e=0; for(const x of t) if(x.type==='expense'&&x.date.startsWith(m)) e+=x.amt; const txt=document.querySelector('#view'); location.hash='#home'; await new Promise(r=>setTimeout(r,300)); const shown=document.querySelector('.hero .big').textContent; return shown===__pl.money(e)`), await ev(`return document.querySelector('.hero .big').textContent`));
+  ok('totals consistent', await ev(`const t=[...__pl.S.tx.values()]; const d=new Date(); const m=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); let e=0; for(const x of t) if(x.type==='expense'&&x.date.startsWith(m)) e+=x.amt; const txt=document.querySelector('#view'); location.hash='#home'; await new Promise(r=>setTimeout(r,300)); const shown=document.querySelector('.hero .big').textContent; return shown===__pl.money(e)`), await ev(`return document.querySelector('.hero .big').textContent`));
 
   // recurring catch-up
   await ev(`${H} await click('#addBtn'); await setv('#f-amt','499'); await click($$('[data-act=f-cat]').find(b=>/Entertainment/.test(b.textContent))); await setv('#f-date','2026-09-15'); await setv('#f-payee','Streaming'); const r=$('#f-repeat'); r.checked=true; r.dispatchEvent(new Event('change',{bubbles:true})); await w(150); await click('#f-save'); await w(900);`);

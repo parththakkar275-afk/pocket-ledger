@@ -38,6 +38,23 @@ Why installing matters: Safari may delete stored data for websites you haven't u
 
 No desktop is needed for everyday use. A computer is only needed once, to upload the files for Setup B.
 
+## Household sharing (claude.ai version only)
+Sharing needs somewhere online that both phones can reach, so it lives in the claude.ai version (Setup A). The installed GitHub Pages app stays personal and on-device.
+
+- **Two ledgers:** tap the pill at the top right (👤 Personal ▾ / 🏠 Household ▾) to switch.
+  - **Personal** is private to each person, even from each other.
+  - **Household** is shared. It has its own entries, budgets, categories, accounts, recurring items and currency.
+- **Who did what:** each household entry shows who added it (You / their name). Filters can show one person's entries, and Reports has "Spending by person".
+- **Live updates:** changes appear on the other phone within seconds while the app is open.
+- **Who can see it:** household data is visible only to people you give **Contributor or Editor** access. Viewers and commenters get nothing. It is stored on claude.ai and is not end-to-end encrypted.
+- **Inviting your partner:**
+  1. Open More → Household sharing and tap **Share** (or use the artifact's Share menu on claude.ai).
+  2. Add their email as **Editor**. Someone outside your organization must be an Editor, and your organization must allow outside invites.
+  3. They open the link, sign in to claude.ai and pick **Household**. Android works too, in Chrome or the Claude app.
+- **View only:** anyone who can open the page but not edit sees a "View only" notice, and their changes are refused.
+- **Starting with existing entries:** in Personal, Download backup. Switch to Household and Restore it. Do this only while the household is empty, because restoring replaces it.
+- **Test:** `scripts/household-e2e.mjs` simulates two people plus a view-only member sharing one store (22 checks).
+
 ## Backup, restore and CSV export
 All three are under **More → Backup, restore & export**.
 
